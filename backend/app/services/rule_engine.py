@@ -1,12 +1,21 @@
 """AI 审查规则引擎：基于本地规则的合同条款风险扫描。
 
 实现关键词匹配、正则模式匹配和风险等级计算，将扫描结果写入 risk_entry。
+
+扫描以「条款段落」为单位：同一规则在第七条、第十九条分别命中时会产出两条
+独立 finding，各带一张条款证据单（evidence），证据单固定记录命中位置、该位置
+的原文、扫描时正文指纹与规则信息，后续登记、建议、审批一律引用证据单，避免
+把合同名称或其他条款的原句当作证据。
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any
+
+# 条款标题：第X条/款，允许同一条内换行书写标题
+SECTION_HEAD = re.compile(r"^第[一二三四五六七八九十百零〇0-9]+条(?:之[一二三四五六七八九十0-9]+)?")
 
 # 规则定义：每条规则含关键词、正则模式、风险等级和建议
 RULES: list[dict[str, Any]] = [
@@ -201,44 +210,143 @@ def get_enabled_rules() -> list[dict[str, Any]]:
     return [rule for rule in RULES if rule["enabled"]]
 
 
-def scan_clause(clause_text: str) -> list[dict[str, Any]]:
-    """对单条合同条款执行规则扫描，返回命中的风险列表。
+def text_fingerprint(text: str) -> str:
+    """对条款原文做稳定指纹，用于合同改版后复核证据是否仍与正文一致。"""
+    normalized = re.sub(r"\s+", "", str(text or ""))
+    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
+    return f"fp-{digest}"
+
+
+def split_clause_sections(clause_text: str) -> list[dict[str, str]]:
+    """把整份合同正文按「第X条」拆成条款段落。
+
+    返回 [{"position": 条款位置标题, "text": 该条完整原文}]，保留原文（含标题行），
+    不做任何改写；没有条款标题的正文归为「未编号段落」。
+    """
+    text = str(clause_text or "").strip()
+    if not text:
+        return []
+
+    sections: list[dict[str, str]] = []
+    current_head = ""
+    current_lines: list[str] = []
+
+    def flush() -> None:
+        body = "\n".join(current_lines).strip()
+        if not body:
+            return
+        position = current_head or "未编号段落"
+        sections.append({"position": position, "text": body})
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        match = SECTION_HEAD.match(stripped)
+        if match:
+            flush()
+            current_lines = [stripped]
+            # 位置取「第X条」及同行后续标题（冒号/空格之前的标题文字）
+            title = re.split(r"[:：]", stripped, maxsplit=1)[0].strip()
+            current_head = title
+        else:
+            if not current_lines and stripped:
+                current_head = ""
+            current_lines.append(stripped)
+    flush()
+
+    if not sections:
+        sections.append({"position": "未编号段落", "text": text})
+    return sections
+
+
+def _build_evidence(
+    rule: dict[str, Any],
+    section: dict[str, str],
+    section_index: int,
+    matched_excerpts: list[str],
+    scan_id: int | None = None,
+) -> dict[str, Any]:
+    """为一次命中构建不可变条款证据单。
+
+    证据单ID纳入扫描ID，保证不同扫描、同名合同之间也不会撞号，
+    避免把另一份合同的证据误当作本合同送审依据。
+    """
+    position = section["position"]
+    original_text = section["text"]
+    scope = f"SCAN{scan_id}-" if scan_id else ""
+    return {
+        "evidence_id": f"EV-{scope}{rule['id']}-S{section_index + 1}",
+        "rule_id": rule["id"],
+        "rule_name": rule["name"],
+        "risk_level": rule["risk_level"],
+        "risk_category": rule["category"],
+        "position": position,
+        "original_text": original_text,
+        "matched_excerpts": matched_excerpts[:3],
+        "text_fingerprint": text_fingerprint(original_text),
+    }
+
+
+def _match_rule_in_section(
+    rule: dict[str, Any], section_text: str
+) -> tuple[list[str], list[str], list[str]]:
+    """在单条条款原文内执行关键词与正则匹配。"""
+    matched_keywords: list[str] = []
+    matched_patterns: list[str] = []
+    matched_excerpts: list[str] = []
+
+    for kw in rule["keywords"]:
+        start = section_text.find(kw)
+        if start < 0:
+            continue
+        matched_keywords.append(kw)
+        ctx_start = max(0, start - 15)
+        ctx_end = min(len(section_text), start + len(kw) + 15)
+        excerpt = section_text[ctx_start:ctx_end].strip()
+        if ctx_start > 0:
+            excerpt = "..." + excerpt
+        if ctx_end < len(section_text):
+            excerpt = excerpt + "..."
+        if excerpt not in matched_excerpts:
+            matched_excerpts.append(excerpt)
+
+    for pattern in rule["patterns"]:
+        for match in re.finditer(pattern, section_text):
+            if pattern not in matched_patterns:
+                matched_patterns.append(pattern)
+            if match.group() not in matched_excerpts:
+                matched_excerpts.append(match.group())
+
+    return matched_keywords, matched_patterns, matched_excerpts
+
+
+def scan_clause(
+    clause_text: str, *, text_version: str = "", scan_id: int | None = None
+) -> list[dict[str, Any]]:
+    """对合同正文执行规则扫描，按条款段落返回命中的风险列表。
 
     每条结果包含：规则ID、规则名称、风险等级、风险类别、命中关键词、
-    命中片段、建议方案和修正方案。
+    命中片段、建议方案、修正方案，以及固定出处的条款证据单 evidence。
+    同一规则在不同条款（如第七条、第十九条）命中会产出相互独立的结果，
+    改写其中一条不会覆盖另一条的证据。scan_id 纳入证据单ID以保证全局唯一。
     """
     findings: list[dict[str, Any]] = []
+    sections = split_clause_sections(clause_text)
 
-    for rule in get_enabled_rules():
-        matched_keywords: list[str] = []
-        matched_patterns: list[str] = []
-        matched_excerpts: list[str] = []
+    for section_index, section in enumerate(sections):
+        section_text = section["text"]
+        for rule in get_enabled_rules():
+            matched_keywords, matched_patterns, matched_excerpts = _match_rule_in_section(
+                rule, section_text
+            )
+            if not matched_keywords and not matched_patterns:
+                continue
 
-        # 关键词匹配
-        for kw in rule["keywords"]:
-            if kw in clause_text:
-                matched_keywords.append(kw)
-                # 提取关键词附近的上下文片段
-                idx = clause_text.find(kw)
-                start = max(0, idx - 15)
-                end = min(len(clause_text), idx + len(kw) + 15)
-                excerpt = clause_text[start:end].strip()
-                if start > 0:
-                    excerpt = "..." + excerpt
-                if end < len(clause_text):
-                    excerpt = excerpt + "..."
-                matched_excerpts.append(excerpt)
-
-        # 正则模式匹配
-        for pattern in rule["patterns"]:
-            for match in re.finditer(pattern, clause_text):
-                matched_patterns.append(pattern)
-                if match.group() not in matched_excerpts:
-                    matched_excerpts.append(match.group())
-
-        if matched_keywords or matched_patterns:
-            # 判断命中程度：没有正则命中但有3个以上关键词命中才升级
             hit_level = "pattern_match" if matched_patterns else "keyword_match"
+            evidence = _build_evidence(
+                rule, section, section_index, matched_excerpts, scan_id=scan_id
+            )
+            if text_version:
+                evidence["text_version"] = text_version
             findings.append({
                 "rule_id": rule["id"],
                 "rule_name": rule["name"],
@@ -250,6 +358,7 @@ def scan_clause(clause_text: str) -> list[dict[str, Any]]:
                 "suggestion": rule["suggestion"],
                 "resolution": rule["resolution"],
                 "hit_level": hit_level,
+                "evidence": evidence,
             })
 
     return findings

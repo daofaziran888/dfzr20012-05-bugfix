@@ -251,3 +251,25 @@ h2 {
     max-height: 90dvh;
   }
 }
+
+/* 条款证据单与证据复核 */
+.modal-wide { width: min(820px, 100%); }
+.modal-tip { color: var(--muted); font-size: 13px; margin: 6px 0 14px; }
+.cell-wrap { white-space: pre-line; word-break: break-word; min-width: 18em; max-width: 30em; line-height: 1.5; }
+.cell-need-evidence .badge, .badge { display: inline-block; border-radius: 999px; padding: 2px 10px; font-size: 12px; }
+.badge-ok { background: #dcfae6; color: #067647; }
+.badge-warn { background: #fef0c7; color: #b54708; }
+.evidence-card { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-bottom: 10px; cursor: pointer; }
+.evidence-card.selected { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); background: #f6faf7; }
+.evidence-card input { margin-top: 3px; }
+.evidence-body { flex: 1; min-width: 0; }
+.evidence-head { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.evidence-text { margin: 4px 0; font-size: 13px; line-height: 1.6; white-space: normal; word-break: break-word; }
+.evidence-meta { color: var(--muted); font-size: 12px; }
+.verification-result { font-weight: 600; padding: 8px 12px; border-radius: 8px; }
+.verification-consistent { background: #dcfae6; color: #067647; }
+.verification-revised, .verification-removed { background: #fef0c7; color: #b54708; }
+.verification-needs_evidence { background: #fee4e2; color: #b42318; }
+.verify-grid { display: grid; grid-template-columns: 130px 1fr; gap: 8px 12px; margin: 12px 0; }
+.verify-grid dt { color: var(--muted); font-size: 12px; }
+.verify-grid dd { margin: 0; font-size: 13px; line-height: 1.6; white-space: normal; word-break: break-word; }

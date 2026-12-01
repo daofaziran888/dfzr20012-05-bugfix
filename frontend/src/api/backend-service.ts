@@ -1,8 +1,17 @@
 import { request } from './client'
 import { moduleMeta } from '@/data/modules'
-import type { ActionResult, EntryRow, OverviewResult, PageResult } from '@/data/types'
+import type {
+  ActionResult,
+  ClauseEvidence,
+  EntryRow,
+  EvidenceVerification,
+  OverviewResult,
+  PageResult,
+  ReplacementEvidenceResponse,
+} from '@/data/types'
 
 export { moduleMeta }
+export type { EvidenceVerification, ReplacementEvidenceResponse }
 
 export async function listEntries(
   key: string,
@@ -38,11 +47,24 @@ export async function runAction(
   key: string,
   id: number,
   action: string,
+  evidenceId?: string,
 ): Promise<ActionResult> {
   const response = await request(`/api/${key}/${id}/actions`, {
     method: 'POST',
-    body: JSON.stringify({ action }),
+    body: JSON.stringify(evidenceId ? { action, evidence_id: evidenceId } : { action }),
   })
+  return await response.json()
+}
+
+export async function fetchReplacementEvidence(id: number): Promise<ReplacementEvidenceResponse> {
+  const response = await request(`/api/evidence/replacement/${id}`)
+  if (!response.ok) throw new Error('条款证据单读取失败')
+  return await response.json()
+}
+
+export async function verifyApprovalEvidence(id: number): Promise<EvidenceVerification> {
+  const response = await request(`/api/evidence/approval/${id}/verification`)
+  if (!response.ok) throw new Error('证据复核请求失败')
   return await response.json()
 }
 

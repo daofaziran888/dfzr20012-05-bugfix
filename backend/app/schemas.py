@@ -29,3 +29,5 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+    # 采纳修正建议时选定的条款证据单ID，决定审批送审范围（出处/原句/版本）
+    evidence_id: str | None = None
